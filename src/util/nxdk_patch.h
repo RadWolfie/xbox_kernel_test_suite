@@ -11,3 +11,11 @@
 #else
 #warning "STATUS_SUSPEND_COUNT_EXCEEDED has been upstreamed; patch can be safely removed."
 #endif
+
+// SLIST_ENTRY alias not provided by nxdk
+#ifndef _SLIST_ENTRY_DEFINED
+#define _SLIST_ENTRY_DEFINED
+typedef SINGLE_LIST_ENTRY SLIST_ENTRY, *PSLIST_ENTRY;
+#else
+#warning "SLIST_ENTRY has been upstreamed; patch can be safely removed."
+#endif
