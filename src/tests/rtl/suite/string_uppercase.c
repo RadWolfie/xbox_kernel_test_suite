@@ -7,32 +7,25 @@
 #include "global.h" // for seed var
 #include "util/output.h"
 #include "util/misc.h"
+#include "util/string_extra.h"
 #include "assertions/defines.h"
 
 TEST_FUNC(RtlUpcaseUnicodeChar)
 {
     TEST_BEGIN();
 
-    typedef struct _upcase_test {
-        WCHAR input;
-        WCHAR expected_output;
-        WCHAR return_result;
-    } upcase_test;
+    InitializeCaseTransformationsTables();
+    for (uint32_t i = 0; i <= 0xFFFF; i++) {
+        WCHAR input = (WCHAR)i;
+        WCHAR result = RtlUpcaseUnicodeChar(input);
+        WCHAR expected_char = expected_uppercase_transformations[input] ? expected_uppercase_transformations[input] : input;
+        if (input == expected_char) {
+            GEN_CHECK_ARRAY_DIRECT(result, ==, input, "no_conversion", i);
+            continue;
+        }
 
-    upcase_test tests[] = {
-        { .input = L' ', .expected_output = L' ' },
-        { .input = L'a', .expected_output = L'A' },
-        { .input = L'z', .expected_output = L'Z' },
-        { .input = L'A', .expected_output = L'A' },
-        { .input = L'Z', .expected_output = L'Z' },
-        { .input = L'0', .expected_output = L'0' },
-        { .input = L'$', .expected_output = L'$' },
-    };
-
-    for (unsigned i = 0; i < ARRAY_SIZE(tests); i++) {
-        tests[i].return_result = RtlUpcaseUnicodeChar(tests[i].input);
+        GEN_CHECK_ARRAY_DIRECT(result, ==, expected_char, "upcase", i);
     }
-    GEN_CHECK_ARRAY_MEMBER(tests, return_result, ==, expected_output, ARRAY_SIZE(tests), "upcase_tests");
 
     TEST_END();
 }
