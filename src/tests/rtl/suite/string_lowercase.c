@@ -1,33 +1,27 @@
 #include <xboxkrnl/xboxkrnl.h>
+#include <stdint.h>
 
 #include "util/output.h"
 #include "util/misc.h"
+#include "util/string_extra.h"
 #include "assertions/defines.h"
 
 TEST_FUNC(RtlDowncaseUnicodeChar)
 {
     TEST_BEGIN();
 
-    typedef struct _downcase_test {
-        WCHAR input;
-        WCHAR expected_output;
-        WCHAR return_result;
-    } downcase_test;
+    InitializeCaseTransformationsTables();
+    for (uint32_t i = 0; i <= 0xFFFF; i++) {
+        WCHAR input = (WCHAR)i;
+        WCHAR result = RtlDowncaseUnicodeChar(input);
+        WCHAR expected_char = expected_lowercase_transformations[input] ? expected_lowercase_transformations[input] : input;
+        if (input == expected_char) {
+            GEN_CHECK_ARRAY_DIRECT(result, ==, input, "no_conversion", i);
+            continue;
+        }
 
-    downcase_test downcase_tests[] = {
-        { .input = L' ', .expected_output = L' ' },
-        { .input = L'w', .expected_output = L'w' },
-        { .input = L'W', .expected_output = L'w' },
-        { .input = L'X', .expected_output = L'x' },
-        { .input = L']', .expected_output = L']' },
-        { .input = L'$', .expected_output = L'$' }
-    };
-    unsigned results_size = ARRAY_SIZE(downcase_tests);
-
-    for (unsigned i = 0; i < results_size; i++) {
-        downcase_tests[i].return_result = RtlDowncaseUnicodeChar(downcase_tests[i].input);
+        GEN_CHECK_ARRAY_DIRECT(result, ==, expected_char, "downcase", i);
     }
-    GEN_CHECK_ARRAY_MEMBER(downcase_tests, return_result, ==, expected_output, results_size, "downcase_tests");
 
     TEST_END();
 }
