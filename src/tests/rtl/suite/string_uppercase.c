@@ -34,6 +34,8 @@ TEST_FUNC(RtlUpcaseUnicodeString)
 {
     TEST_BEGIN();
 
+    // TODO: Need to redo
+
     UNICODE_STRING src_str, dest_str;
     WCHAR dest_buf[32];
     NTSTATUS status;
@@ -74,6 +76,8 @@ TEST_FUNC(RtlUpcaseUnicodeString)
 TEST_FUNC(RtlUpcaseUnicodeToMultiByteN)
 {
     TEST_BEGIN();
+
+    // TODO: Need to redo
 
     WCHAR src[] = L"xbox";
     CHAR dest[16] = { 0 };
