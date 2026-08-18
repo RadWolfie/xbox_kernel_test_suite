@@ -9,6 +9,7 @@
 #include "util/misc.h"
 #include "util/string_extra.h"
 #include "assertions/defines.h"
+#include "assertions/common.h"
 
 TEST_FUNC(RtlUpcaseUnicodeChar)
 {
@@ -34,40 +35,104 @@ TEST_FUNC(RtlUpcaseUnicodeString)
 {
     TEST_BEGIN();
 
-    // TODO: Need to redo
+    // TODO: Need to test
 
     UNICODE_STRING src_str, dest_str;
-    WCHAR dest_buf[32];
+    WCHAR dest_buf[128];
     NTSTATUS status;
 
-    // Test in-place upcase (AllocateDestinationString = FALSE)
+    // Test #1: Check invalid pre-allocated length
     dest_str.Buffer = dest_buf;
-    dest_str.MaximumLength = sizeof(dest_buf);
-    dest_str.Length = 0;
-
-    RtlInitUnicodeString(&src_str, L"xbox");
+    dest_str.Length = 2;
+    dest_str.MaximumLength = 1;
     status = RtlUpcaseUnicodeString(&dest_str, &src_str, FALSE);
-    GEN_CHECK(status, ==, STATUS_SUCCESS, "upcase status");
-    GEN_CHECK(dest_str.Length, ==, 8, "upcase Length");
-    if (dest_str.Buffer) {
-        GEN_CHECK(dest_str.Buffer[0], ==, L'X', "Buffer[0]");
-        GEN_CHECK(dest_str.Buffer[1], ==, L'B', "Buffer[1]");
-        GEN_CHECK(dest_str.Buffer[2], ==, L'O', "Buffer[2]");
-        GEN_CHECK(dest_str.Buffer[3], ==, L'X', "Buffer[3]");
+    assert_NTSTATUS(status, STATUS_ACCESS_VIOLATION, TEST_GET_API_NAME);
+
+    // For use with test #2 and 3
+    typedef struct {
+        PWSTR Buffer;
+        USHORT Length;
+    } upcase_test;
+    upcase_test upcase_tests[] = {
+        { CASE_ENTRY(STANDARD_ASCII_WSTR) },
+        { CASE_ENTRY(EXTENDED_LATIN_WSTR) },
+        { CASE_ENTRY(LATIN_EXTENDED_A_WSTR) },
+        { CASE_ENTRY(LATIN_EXTENDED_B_WSTR) },
+        { CASE_ENTRY(GREEK_ALPHA_TOXIKO_WSTR) },
+        { CASE_ENTRY(GREEK_STANDARD_SPECTRUM_WSTR) },
+        { CASE_ENTRY(COPTIC_WSTR) },
+        { CASE_ENTRY(CYRILLIC_MAIN_ALPHABET_WSTR) },
+        { CASE_ENTRY(CYRILLIC_EXTENSION_ALPHABET_WSTR) },
+        { CASE_ENTRY(CYRILLIC_HISTORIC__OCS_WSTR) },
+        { CASE_ENTRY(CYRILLIC_EXTENSION_WSTR) },
+        { CASE_ENTRY(CYRILLIC_EXTENDED_WSTR) },
+        { CASE_ENTRY(ARMENIAN_WSTR) },
+        { CASE_ENTRY(LATIN_EXTENDED_ADDITIONAL_WSTR) },
+        { CASE_ENTRY(GREEK_EXTENDED_WSTR) },
+        { CASE_ENTRY(ROMAN_NUMERALS_WSTR) },
+        { CASE_ENTRY(ENCLOSED_ALPHANUMERICS_CIRCLE_LETTER_WSTR) },
+        { CASE_ENTRY(FULLWIDTH_ANOMALY_WSTR) },
+    };
+
+    // Test #2: Perform array of tests pre-allocated dest string
+    dest_str.Buffer = dest_buf;
+    dest_str.Length = 0;
+    dest_str.MaximumLength = sizeof(dest_buf);
+    for (unsigned i = 0; i < ARRAY_SIZE(upcase_tests); i++) {
+        src_str.Buffer = upcase_tests[i].Buffer;
+        src_str.Length = upcase_tests[i].Length;
+        src_str.MaximumLength = src_str.MaximumLength + sizeof(WCHAR);
+        status = RtlUpcaseUnicodeString(&dest_str, &src_str, FALSE);
+        GEN_CHECK_ARRAY_MEMBER_DIRECT(status, ==, STATUS_SUCCESS, "upcase_tests1", i, "status");
+        if (TEST_IS_FAILED) {
+            TEST_END();
+        }
+        GEN_CHECK_ARRAY_MEMBER_DIRECT(dest_str.Length, ==, src_str.Length, "upcase_tests1", i, "Length");
+        GEN_CHECK_ARRAY_MEMBER_DIRECT(dest_str.MaximumLength, ==, src_str.MaximumLength, "upcase_tests1", i, "MaximumLength");
+        for (unsigned ii = 0; ii < src_str.Length; ii++) {
+            WCHAR expected_char = expected_uppercase_transformations[src_str.Buffer[ii]] ?
+                              expected_uppercase_transformations[src_str.Buffer[ii]] :
+                              src_str.Buffer[ii];
+            GEN_CHECK_ARRAY_MEMBER_ARRAY_DIRECT(dest_str.Buffer[ii], ==, expected_char, "upcase_tests1", i, "Buffer", ii);
+        }
     }
 
+    // Test #3: Perform array of tests allocated dest string
     // Test with AllocateDestinationString = TRUE
-    UNICODE_STRING alloc_dest = { 0 };
-    RtlInitUnicodeString(&src_str, L"hello");
-    status = RtlUpcaseUnicodeString(&alloc_dest, &src_str, TRUE);
-    GEN_CHECK(status, ==, STATUS_SUCCESS, "alloc upcase status");
-    if (NT_SUCCESS(status)) {
-        GEN_CHECK(alloc_dest.Length, ==, 10, "alloc Length");
-        if (alloc_dest.Buffer) {
-            GEN_CHECK(alloc_dest.Buffer[0], ==, L'H', "alloc Buffer[0]");
-            GEN_CHECK(alloc_dest.Buffer[4], ==, L'O', "alloc Buffer[4]");
+    for (unsigned i = 0; i < ARRAY_SIZE(upcase_tests); i++) {
+        dest_str = (UNICODE_STRING){ 0 };
+        src_str.Buffer = upcase_tests[i].Buffer;
+        src_str.Length = upcase_tests[i].Length;
+        src_str.MaximumLength = src_str.MaximumLength + sizeof(WCHAR);
+        status = RtlUpcaseUnicodeString(&dest_str, &src_str, TRUE);
+        GEN_CHECK_ARRAY_MEMBER_DIRECT(status, ==, STATUS_SUCCESS, "upcase_tests2", i, "status");
+        if (TEST_IS_FAILED) {
+            TEST_END();
         }
-        RtlFreeUnicodeString(&alloc_dest);
+        GEN_CHECK_ARRAY_MEMBER_DIRECT(dest_str.Length, ==, src_str.Length, "upcase_tests2", i, "Length");
+        GEN_CHECK_ARRAY_MEMBER_DIRECT(dest_str.MaximumLength, ==, src_str.MaximumLength, "upcase_tests2", i, "MaximumLength");
+        for (unsigned ii = 0; ii < src_str.Length; ii++) {
+            WCHAR expected_char = expected_uppercase_transformations[src_str.Buffer[ii]] ?
+                              expected_uppercase_transformations[src_str.Buffer[ii]] :
+                              src_str.Buffer[ii];
+            GEN_CHECK_ARRAY_MEMBER_ARRAY_DIRECT(dest_str.Buffer[ii], ==, expected_char, "upcase_tests2", i, "Buffer", ii);
+        }
+        RtlFreeUnicodeString(&dest_str);
+    }
+
+    // Test #4: Check oversized memory length (not tested)
+    MM_STATISTICS stats;
+    MmQueryStatistics(&stats);
+    PVOID temp_mem = malloc(stats.AvailablePages * PAGE_SIZE);
+    if (temp_mem) {
+        dest_str.Length = 1;
+        dest_str.MaximumLength = 2;
+        status = RtlUpcaseUnicodeString(&dest_str, &src_str, TRUE);
+        free(temp_mem);
+        assert_NTSTATUS(status, STATUS_NO_MEMORY, TEST_GET_API_NAME);
+    } else {
+        TEST_FAILED();
+        print("  Unable to test due to allocated maximum memory failed.");
     }
 
     TEST_END();
