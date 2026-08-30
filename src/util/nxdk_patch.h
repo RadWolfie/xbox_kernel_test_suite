@@ -19,3 +19,20 @@ typedef SINGLE_LIST_ENTRY SLIST_ENTRY, *PSLIST_ENTRY;
 #else
 #warning "SLIST_ENTRY has been upstreamed; patch can be safely removed."
 #endif
+
+// _SLIST_HEADER is a union, not a struct provided by nxdk
+#ifndef _SLIST_HEADER_PATCHED
+#define _SLIST_HEADER_PATCHED
+typedef union _SLIST_HEADER2
+{
+    ULONGLONG Alignment;
+    struct
+    {
+        SINGLE_LIST_ENTRY Next;
+        USHORT Depth;
+        USHORT Sequence;
+    };
+} SLIST_HEADER2, *PSLIST_HEADER2;
+#else
+#warning "_SLIST_HEADER bugfix has been upstreamed; patch can be safely removed."
+#endif

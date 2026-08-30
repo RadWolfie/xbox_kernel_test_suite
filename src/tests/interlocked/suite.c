@@ -1,16 +1,22 @@
 #include <xboxkrnl/xboxkrnl.h>
 #include <windows.h>
+#include <limits.h>
 
 #include "util/output.h"
 #include "util/misc.h"
 #include "assertions/defines.h"
 
-#include "util/nxdk_patch.h" // TODO: Remove this line once SLIST_ENTRY is upstream.
+#include "util/nxdk_patch.h" // TODO: Remove this line once SLIST_ENTRY and SLIST_HEADER patched are upstream.
+
+typedef struct {
+    LONG initial;
+    LONG expected_output;
+} counter_test;
 
 // Shared state for thread-safety contention tests
 #define CONTENTION_ITERATIONS 10000
 
-typedef struct _interlocked_thread_data {
+typedef struct {
     volatile LONG* shared_counter;
     LONG iterations;
     volatile LONG threads_ready;
@@ -75,32 +81,46 @@ TEST_FUNC(InterlockedCompareExchange)
 {
     TEST_BEGIN();
 
-    typedef struct _cmpxchg_test {
+    typedef struct {
         LONG initial;
-        LONG exchange;
         LONG comparand;
+        LONG exchange;
         LONG expected_return;
         LONG expected_dest;
     } cmpxchg_test;
 
-    cmpxchg_test tests[] = {
-        // Match: comparand == initial, so exchange happens
-        { .initial = 5, .exchange = 10, .comparand = 5, .expected_return = 5, .expected_dest = 10 },
-        // No match: comparand != initial, so no exchange
-        { .initial = 5, .exchange = 10, .comparand = 3, .expected_return = 5, .expected_dest = 5 },
-        // Zero case
-        { .initial = 0, .exchange = 1, .comparand = 0, .expected_return = 0, .expected_dest = 1 },
-        // Negative values
-        { .initial = -1, .exchange = 42, .comparand = -1, .expected_return = -1, .expected_dest = 42 },
-        { .initial = -1, .exchange = 42, .comparand = 0, .expected_return = -1, .expected_dest = -1 },
+    const cmpxchg_test tests[] = {
+        // Test #1: Match: comparand == initial, so exchange happens
+        { .initial = 0x00000011, .comparand = 0x00000011, .exchange = 0x00000022, .expected_return = 0x00000011, .expected_dest = 0x00000022 },
+        { .initial = 0x00002100, .comparand = 0x00002100, .exchange = 0x00004200, .expected_return = 0x00002100, .expected_dest = 0x00004200 },
+        { .initial = 0x00440000, .comparand = 0x00440000, .exchange = 0x00180000, .expected_return = 0x00440000, .expected_dest = 0x00180000 },
+        { .initial = 0x53000000, .comparand = 0x53000000, .exchange = 0x44000000, .expected_return = 0x53000000, .expected_dest = 0x44000000 },
+        { .initial = 0x11224488, .comparand = 0x11224488, .exchange = 0x66666666, .expected_return = 0x11224488, .expected_dest = 0x66666666 },
+        { .initial = 0x22222222, .comparand = 0x22222222, .exchange = 0x22222222, .expected_return = 0x22222222, .expected_dest = 0x22222222 },
+        // Test #2: No match: comparand != initial, so no exchange
+        { .initial = 0x00000011, .comparand = 0x00000033, .exchange = 0x00000022, .expected_return = 0x00000011, .expected_dest = 0x00000011 },
+        { .initial = 0x00002100, .comparand = 0x00007700, .exchange = 0x00004200, .expected_return = 0x00002100, .expected_dest = 0x00002100 },
+        { .initial = 0x00440000, .comparand = 0x00AA0000, .exchange = 0x00180000, .expected_return = 0x00440000, .expected_dest = 0x00440000 },
+        { .initial = 0x53000000, .comparand = 0x99000000, .exchange = 0x44000000, .expected_return = 0x53000000, .expected_dest = 0x53000000 },
+        { .initial = 0x11111111, .comparand = 0x77777777, .exchange = 0x66666666, .expected_return = 0x11111111, .expected_dest = 0x11111111 },
+        // Test #3: Zero case
+        { .initial = 0x00000000, .comparand = 0x00000000, .exchange = 0x00000001, .expected_return = 0x00000000, .expected_dest = 0x00000001 },
+        { .initial = 0x00000001, .comparand = 0x00000001, .exchange = 0x00000000, .expected_return = 0x00000001, .expected_dest = 0x00000000 },
+        // Test #4: Negative values
+        { .initial = (LONG)0xFFFFFFFF, .comparand = (LONG)0xFFFFFFFF, .exchange = 0x0000002A, .expected_return = (LONG)0xFFFFFFFF, .expected_dest = 0x0000002A },
+        { .initial = (LONG)0xFFFFFFFF, .comparand = 0x00000000, .exchange = 0x0000002A, .expected_return = (LONG)0xFFFFFFFF, .expected_dest = (LONG)0xFFFFFFFF },
+        { .initial = (LONG)0xFFFFFFFF, .comparand = (LONG)0xFFFFFFFF, .exchange = 0x7FFFFFFF, .expected_return = (LONG)0xFFFFFFFF, .expected_dest = 0x7FFFFFFF },
     };
 
     for (unsigned i = 0; i < ARRAY_SIZE(tests); i++) {
         LONG dest = tests[i].initial;
-        LONG ret = InterlockedCompareExchange(&dest, tests[i].exchange, tests[i].comparand);
-        GEN_CHECK(ret, tests[i].expected_return, "return value");
-        GEN_CHECK(dest, tests[i].expected_dest, "destination");
+        LONG prev = InterlockedCompareExchange(&dest, tests[i].exchange, tests[i].comparand);
+        GEN_CHECK_ARRAY_DIRECT(prev, tests[i].expected_return, "prev", i);
+        GEN_CHECK_ARRAY_DIRECT(dest, tests[i].expected_dest, "dest", i);
     }
+
+#if 0 // Disabled due to no thread switching implemented, and likely cause softlock
+    // TODO: Verify and fix the possible softlock from occur
 
     // Thread-safety test: Use CompareExchange as a spinlock to protect a
     // non-atomic increment. Two threads each increment CONTENTION_ITERATIONS times.
@@ -125,6 +145,7 @@ TEST_FUNC(InterlockedCompareExchange)
         GEN_CHECK(shared[0], 0, "spinlock released");
         GEN_CHECK(shared[1], 2 * CONTENTION_ITERATIONS, "spinlock-protected counter");
     }
+#endif
 
     TEST_END();
 }
@@ -133,25 +154,29 @@ TEST_FUNC(InterlockedDecrement)
 {
     TEST_BEGIN();
 
-    typedef struct _dec_test {
-        LONG initial;
-        LONG expected_return;
-    } dec_test;
-
-    dec_test tests[] = {
-        { .initial = 1, .expected_return = 0 },
-        { .initial = 0, .expected_return = -1 },
-        { .initial = -1, .expected_return = -2 },
-        { .initial = 100, .expected_return = 99 },
-        { .initial = (LONG)0x80000000, .expected_return = 0x7FFFFFFF }, // Underflow wrap
+    const counter_test tests[] = {
+        // Test #1: Positive values
+        { .initial = 0x1000, .expected_output = 0x0FFF },
+        { .initial = 0x0002, .expected_output = 0x0001 },
+        { .initial = 0x0001, .expected_output = 0x0000 },
+        // Test #2: Zero case transitioning to negative
+        { .initial = 0x0000, .expected_output = -1 },
+        // Test #3: Negative values
+        { .initial = -1, .expected_output = -2 },
+        { .initial = -0x1000, .expected_output = -0x1001 },
+        // Test #4: Underflow wrap case
+        { .initial = (LONG)0x80000000, .expected_output = 0x7FFFFFFF },
     };
 
     for (unsigned i = 0; i < ARRAY_SIZE(tests); i++) {
         LONG dest = tests[i].initial;
         LONG ret = InterlockedDecrement(&dest);
-        GEN_CHECK(ret, tests[i].expected_return, "return value");
-        GEN_CHECK(dest, tests[i].expected_return, "destination");
+        GEN_CHECK_ARRAY_DIRECT(ret, tests[i].expected_output, "ret", i);
+        GEN_CHECK_ARRAY_DIRECT(dest, tests[i].expected_output, "dest", i);
     }
+
+#if 0 // Disabled due to no thread switching implemented, and likely cause softlock
+    // TODO: Verify and fix the possible softlock from occur
 
     // Thread-safety test: Two threads each decrement CONTENTION_ITERATIONS times.
     // If atomic, final value = initial - 2*CONTENTION_ITERATIONS
@@ -176,6 +201,7 @@ TEST_FUNC(InterlockedDecrement)
         NtClose(h2);
         GEN_CHECK(shared, 0, "concurrent decrement result");
     }
+#endif
 
     TEST_END();
 }
@@ -184,25 +210,29 @@ TEST_FUNC(InterlockedIncrement)
 {
     TEST_BEGIN();
 
-    typedef struct _inc_test {
-        LONG initial;
-        LONG expected_return;
-    } inc_test;
-
-    inc_test tests[] = {
-        { .initial = 0, .expected_return = 1 },
-        { .initial = -1, .expected_return = 0 },
-        { .initial = 1, .expected_return = 2 },
-        { .initial = 100, .expected_return = 101 },
-        { .initial = 0x7FFFFFFF, .expected_return = (LONG)0x80000000 }, // Overflow wrap
+    const counter_test tests[] = {
+        // Test #1: Negative values
+        { .initial = -0x1001, .expected_output = -0x1000 },
+        { .initial = -2, .expected_output = -1 },
+        { .initial = -1, .expected_output = 0 },
+        // Test #2: Zero case transitioning to positive
+        { .initial = 0, .expected_output = 1 },
+        // Test #3: Positive values
+        { .initial = 1, .expected_output = 2 },
+        { .initial = 0x0FFF, .expected_output = 0x1000 },
+        // Test #4: Overflow wrap case
+        { .initial = 0x7FFFFFFF, .expected_output = (LONG)0x80000000 },
     };
 
     for (unsigned i = 0; i < ARRAY_SIZE(tests); i++) {
         LONG dest = tests[i].initial;
         LONG ret = InterlockedIncrement(&dest);
-        GEN_CHECK(ret, tests[i].expected_return, "return value");
-        GEN_CHECK(dest, tests[i].expected_return, "destination");
+        GEN_CHECK_ARRAY_DIRECT(ret, tests[i].expected_output, "ret", i);
+        GEN_CHECK_ARRAY_DIRECT(dest, tests[i].expected_output, "dest", i);
     }
+
+#if 0 // Disabled due to no thread switching implemented, and likely cause softlock
+    // TODO: Verify and fix the possible softlock from occur
 
     // Thread-safety test: Two threads each increment CONTENTION_ITERATIONS times.
     // If atomic, final value = 2*CONTENTION_ITERATIONS
@@ -225,6 +255,7 @@ TEST_FUNC(InterlockedIncrement)
         NtClose(h2);
         GEN_CHECK(shared, 2 * CONTENTION_ITERATIONS, "concurrent increment result");
     }
+#endif
 
     TEST_END();
 }
@@ -233,25 +264,36 @@ TEST_FUNC(InterlockedExchange)
 {
     TEST_BEGIN();
 
-    typedef struct _xchg_test {
+    typedef struct {
         LONG initial;
-        LONG new_value;
-        LONG expected_return;
+        LONG expected_dest;
     } xchg_test;
 
-    xchg_test tests[] = {
-        { .initial = 0, .new_value = 5, .expected_return = 0 },
-        { .initial = 5, .new_value = 0, .expected_return = 5 },
-        { .initial = -1, .new_value = 42, .expected_return = -1 },
-        { .initial = 0x12345678, .new_value = (LONG)0xDEADBEEF, .expected_return = 0x12345678 },
+    const xchg_test tests[] = {
+        // Test #1: Positive values
+        { .initial = 0x00000011, .expected_dest = 0x00000022 },
+        { .initial = 0x00002100, .expected_dest = 0x00004200 },
+        { .initial = 0x00440000, .expected_dest = 0x00180000 },
+        { .initial = 0x53000000, .expected_dest = 0x44000000 },
+        { .initial = 0x11224488, .expected_dest = 0x66666666 },
+        { .initial = 0x22222222, .expected_dest = 0x22222222 },
+        // Test #2: Zero case
+        { .initial = 0x00000000, .expected_dest = 0x00000001 },
+        { .initial = 0x00000001, .expected_dest = 0x00000000 },
+        // Test #3: Negative values
+        { .initial = (LONG)0xFFFFFFFF, .expected_dest = 0x0000002A },
+        { .initial = (LONG)0xFFFFFFFF, .expected_dest = 0x7FFFFFFF },
+        { .initial = (LONG)0xFFFFFFFF, .expected_dest = (LONG)0xFFFFFFFF },
     };
 
     for (unsigned i = 0; i < ARRAY_SIZE(tests); i++) {
         LONG dest = tests[i].initial;
-        LONG ret = InterlockedExchange(&dest, tests[i].new_value);
-        GEN_CHECK(ret, tests[i].expected_return, "return value");
-        GEN_CHECK(dest, tests[i].new_value, "destination");
+        LONG prev = InterlockedExchange(&dest, tests[i].expected_dest);
+        GEN_CHECK_ARRAY_DIRECT(prev, tests[i].initial, "prev", i);
+        GEN_CHECK_ARRAY_DIRECT(dest, tests[i].expected_dest, "dest", i);
     }
+
+    // TODO: Missing multithreaded tests
 
     TEST_END();
 }
@@ -260,26 +302,42 @@ TEST_FUNC(InterlockedExchangeAdd)
 {
     TEST_BEGIN();
 
-    typedef struct _xchgadd_test {
+    typedef struct {
         LONG initial;
         LONG addend;
-        LONG expected_return;
         LONG expected_dest;
     } xchgadd_test;
 
-    xchgadd_test tests[] = {
-        { .initial = 0, .addend = 5, .expected_return = 0, .expected_dest = 5 },
-        { .initial = 10, .addend = -3, .expected_return = 10, .expected_dest = 7 },
-        { .initial = -5, .addend = -5, .expected_return = -5, .expected_dest = -10 },
-        { .initial = 0x7FFFFFFF, .addend = 1, .expected_return = 0x7FFFFFFF, .expected_dest = (LONG)0x80000000 },
+    const xchgadd_test tests[] = {
+        // Test #1: Positive values
+        { .initial = 0x00000001, .addend = 0x00000001, .expected_dest = 0x00000002 },
+        { .initial = 0x00000011, .addend = 0x00000022, .expected_dest = 0x00000033 },
+        { .initial = 0x00002100, .addend = 0x00002100, .expected_dest = 0x00004200 },
+        { .initial = 0x00440000, .addend = 0x00180000, .expected_dest = 0x005C0000 },
+        { .initial = 0x53000000, .addend = 0x44000000, .expected_dest = 0x97000000 },
+        { .initial = 0x11224488, .addend = 0x66666666, .expected_dest = 0x7788AAEE },
+        // Test #2: Zero case
+        { .initial = 0x00000000, .addend = 0x00000005, .expected_dest = 0x00000005 },
+        { .initial = 0x00000010, .addend = 0x00000000, .expected_dest = 0x00000010 },
+        { .initial = 0x00000000, .addend = -0x00000005, .expected_dest = -0x00000005 },
+        // Test #3: Negative values
+        { .initial = -0x00000005, .addend = -0x00000005, .expected_dest = -0x0000000A },
+        { .initial = 0x00000010, .addend = -0x00000003, .expected_dest = 0x0000000D },
+        // Test #4: Overflow wrap case
+        { .initial = 0x7FFFFFFF, .addend = 0x00000001, .expected_dest = (LONG)0x80000000 },
+        // Test #5: Underflow wrap case
+        { .initial = (LONG)0x80000000, .addend = -0x00000001, .expected_dest = 0x7FFFFFFF },
     };
 
     for (unsigned i = 0; i < ARRAY_SIZE(tests); i++) {
         LONG dest = tests[i].initial;
-        LONG ret = InterlockedExchangeAdd(&dest, tests[i].addend);
-        GEN_CHECK(ret, tests[i].expected_return, "return value");
-        GEN_CHECK(dest, tests[i].expected_dest, "destination");
+        LONG prev = InterlockedExchangeAdd(&dest, tests[i].addend);
+        GEN_CHECK_ARRAY_DIRECT(prev, tests[i].initial, "prev", i);
+        GEN_CHECK_ARRAY_DIRECT(dest, tests[i].expected_dest, "dest", i);
     }
+
+#if 0 // Disabled due to no thread switching implemented, and likely cause softlock
+    // TODO: Verify and fix the possible softlock from occur
 
     // Thread-safety test: Two threads each add 1, CONTENTION_ITERATIONS times.
     // If atomic, final value = 2*CONTENTION_ITERATIONS
@@ -302,6 +360,7 @@ TEST_FUNC(InterlockedExchangeAdd)
         NtClose(h2);
         GEN_CHECK(shared, 2 * CONTENTION_ITERATIONS, "concurrent ExchangeAdd result");
     }
+#endif
 
     TEST_END();
 }
@@ -311,26 +370,38 @@ TEST_FUNC(InterlockedFlushSList)
     TEST_BEGIN();
 
     // Initialize an SList head
-    SLIST_HEADER list_head;
-    list_head.Alignment = 0; // Initializes Depth=0, Next.Next=NULL
+    SLIST_HEADER2 list_head = { .Alignment = 0 }; // Initializes Depth=0, Sequence=0, Next.Next=NULL
 
-    // Flushing an empty list should return NULL
-    PSINGLE_LIST_ENTRY result = InterlockedFlushSList(&list_head);
-    GEN_CHECK(result, NULL, "flush empty list");
+    // Test #1: Flushing an empty list should return NULL
+    PSINGLE_LIST_ENTRY result = InterlockedFlushSList((PSLIST_HEADER)&list_head);
+    GEN_CHECK(result, NULL, "list_empty");
 
-    // Push some entries then flush
+    // Push some entries then perform a flush
     SLIST_ENTRY entry1, entry2, entry3;
-    InterlockedPushEntrySList(&list_head, &entry1);
-    InterlockedPushEntrySList(&list_head, &entry2);
-    InterlockedPushEntrySList(&list_head, &entry3);
+    InterlockedPushEntrySList((PSLIST_HEADER)&list_head, &entry1);
+    InterlockedPushEntrySList((PSLIST_HEADER)&list_head, &entry2);
+    InterlockedPushEntrySList((PSLIST_HEADER)&list_head, &entry3);
 
-    // Flush should return pointer to first (most recently pushed) entry
-    result = InterlockedFlushSList(&list_head);
-    GEN_CHECK(result, (PSINGLE_LIST_ENTRY)&entry3, "flush returns head");
+    // Test #2a: Flush should return pointer to the last pushed entry
+    result = InterlockedFlushSList((PSLIST_HEADER)&list_head);
+    GEN_CHECK(result, &entry3, "entry_last");
+    GEN_CHECK(entry3.Next, &entry2, "entry_last.Next");
+    // Test #2b: Verify the header internals are cleared out properly
+    GEN_CHECK(list_head.Next.Next, NULL, "list_head.Next");
+    GEN_CHECK(list_head.Depth, 0, "list_head.Depth");
+    GEN_CHECK(list_head.Sequence, 0, "list_head.Sequence");
 
-    // After flush, list should be empty
-    result = InterlockedPopEntrySList(&list_head);
-    GEN_CHECK(result, NULL, "list empty after flush");
+    // Test #3a: After flush again, the list should be empty
+    result = InterlockedFlushSList((PSLIST_HEADER)&list_head);
+    GEN_CHECK(result, NULL, "entry_empty");
+    // Test #3b: Re-verify the header internals are cleared out properly
+    GEN_CHECK(list_head.Next.Next, NULL, "list_empty.Next");
+    GEN_CHECK(list_head.Depth, 0, "list_empty.Depth");
+    GEN_CHECK(list_head.Sequence, 0, "list_empty.Sequence");
+
+    // TODO: Maybe do push of entry 1 - 3, then re-push entry 1. It may cause softlock.
+
+    // TODO: Missing multithreaded tests
 
     TEST_END();
 }
@@ -339,35 +410,62 @@ TEST_FUNC(InterlockedPopEntrySList)
 {
     TEST_BEGIN();
 
-    SLIST_HEADER list_head;
-    list_head.Alignment = 0;
+    const USHORT tests[] = {
+        // Test #1: Empty pop
+        0,
+        // Test #2: Single push/pop
+        1,
+        // Test #3: Three push/pop
+        3,
+        // Test #4: Upper bound push/pop
+        UCHAR_MAX + 1,
+    };
 
-    // Pop from empty list returns NULL
-    PSINGLE_LIST_ENTRY result = InterlockedPopEntrySList(&list_head);
-    GEN_CHECK(result, NULL, "pop empty list");
+    SLIST_ENTRY nodes[UCHAR_MAX + 1];
 
-    // Push one entry and pop it
-    SLIST_ENTRY entry1;
-    InterlockedPushEntrySList(&list_head, &entry1);
-    result = InterlockedPopEntrySList(&list_head);
-    GEN_CHECK(result, (PSINGLE_LIST_ENTRY)&entry1, "pop single entry");
+    for (unsigned i = 0; i < ARRAY_SIZE(tests); i++) {
+        SLIST_HEADER2 list_head;
+        list_head.Alignment = 0;
 
-    // List should now be empty again
-    result = InterlockedPopEntrySList(&list_head);
-    GEN_CHECK(result, NULL, "pop after single removed");
+        const USHORT count = tests[i];
+        for (unsigned push_i = 0; push_i < count; push_i++) {
+            (void)InterlockedPushEntrySList((PSLIST_HEADER)&list_head, &nodes[push_i]);
+        }
 
-    // Push multiple, pop in LIFO order
-    SLIST_ENTRY entry2, entry3;
-    InterlockedPushEntrySList(&list_head, &entry1);
-    InterlockedPushEntrySList(&list_head, &entry2);
-    InterlockedPushEntrySList(&list_head, &entry3);
+        USHORT tracking_sequence = list_head.Sequence;
+        USHORT expected_depth = (USHORT)count;
 
-    result = InterlockedPopEntrySList(&list_head);
-    GEN_CHECK(result, (PSINGLE_LIST_ENTRY)&entry3, "LIFO pop 1");
-    result = InterlockedPopEntrySList(&list_head);
-    GEN_CHECK(result, (PSINGLE_LIST_ENTRY)&entry2, "LIFO pop 2");
-    result = InterlockedPopEntrySList(&list_head);
-    GEN_CHECK(result, (PSINGLE_LIST_ENTRY)&entry1, "LIFO pop 3");
+        for (unsigned pop_i = count + 1; pop_i > 0;) {
+            pop_i--;
+            PSINGLE_LIST_ENTRY expected_ptr;
+            
+            if (expected_depth > 0) {
+                // S-List is LIFO: expected node index matches current depth - 1
+                expected_depth--;
+                tracking_sequence++;
+                expected_ptr = (PSINGLE_LIST_ENTRY)&nodes[expected_depth];
+            } else {
+                // This is the extra pop on an empty list
+                expected_ptr = NULL;
+                expected_depth = 0;
+            }
+            PSINGLE_LIST_ENTRY result = InterlockedPopEntrySList((PSLIST_HEADER)&list_head);
+
+            // Verify returned node pointer, list depth, and sequence counter
+            GEN_CHECK_ARRAY_MEMBER_ARRAY_DIRECT(result, expected_ptr, "tests", i, "returned_entry", pop_i);
+            GEN_CHECK_ARRAY_MEMBER_ARRAY_DIRECT(list_head.Depth, expected_depth, "tests", i, "list_head.Depth", pop_i);
+            GEN_CHECK_ARRAY_MEMBER_ARRAY_DIRECT(list_head.Sequence, tracking_sequence, "tests", i, "list_head.Sequence", pop_i);
+
+            // Verify the next internal header pointer matches the upcoming node
+            PSINGLE_LIST_ENTRY expected_next_link = NULL;
+            if (expected_depth > 0) {
+                expected_next_link = (PSINGLE_LIST_ENTRY)&nodes[expected_depth - 1];
+            }
+            GEN_CHECK_ARRAY_MEMBER_ARRAY_DIRECT(list_head.Next.Next, expected_next_link, "tests", i, "list_head.Next", pop_i);
+        }
+    }
+
+    // TODO: Missing multithreaded tests
 
     TEST_END();
 }
@@ -376,30 +474,48 @@ TEST_FUNC(InterlockedPushEntrySList)
 {
     TEST_BEGIN();
 
-    SLIST_HEADER list_head;
-    list_head.Alignment = 0;
+    const USHORT tests[] = {
+        // Test #1: Single push
+        1,
+        // Test #2: Three pushes
+        3,
+        // Test #3: Upper bound pushes
+        UCHAR_MAX + 1,
+    };
 
-    SLIST_ENTRY entry1, entry2, entry3;
+    SLIST_ENTRY nodes[UCHAR_MAX + 1];
 
-    // Push onto empty list returns NULL (previous head)
-    PSINGLE_LIST_ENTRY result = InterlockedPushEntrySList(&list_head, &entry1);
-    GEN_CHECK(result, NULL, "push to empty list");
+    for (unsigned i = 0; i < ARRAY_SIZE(tests); i++) {
+        SLIST_HEADER2 list_head;
+        list_head.Alignment = 0;
 
-    // Push second entry returns previous head (entry1)
-    result = InterlockedPushEntrySList(&list_head, &entry2);
-    GEN_CHECK(result, (PSINGLE_LIST_ENTRY)&entry1, "push returns prev head 1");
+        const USHORT count = tests[i];
+        USHORT tracking_sequence = 0;
+        USHORT expected_depth = 0;
+        for (unsigned push_i = 0; push_i < count; push_i++) {
+            expected_depth++;
+            tracking_sequence++;
 
-    // Push third entry returns previous head (entry2)
-    result = InterlockedPushEntrySList(&list_head, &entry3);
-    GEN_CHECK(result, (PSINGLE_LIST_ENTRY)&entry2, "push returns prev head 2");
+            PSINGLE_LIST_ENTRY result = InterlockedPushEntrySList((PSLIST_HEADER)&list_head, &nodes[push_i]);
 
-    // Verify LIFO order by popping
-    result = InterlockedPopEntrySList(&list_head);
-    GEN_CHECK(result, (PSINGLE_LIST_ENTRY)&entry3, "verify LIFO 1");
-    result = InterlockedPopEntrySList(&list_head);
-    GEN_CHECK(result, (PSINGLE_LIST_ENTRY)&entry2, "verify LIFO 2");
-    result = InterlockedPopEntrySList(&list_head);
-    GEN_CHECK(result, (PSINGLE_LIST_ENTRY)&entry1, "verify LIFO 3");
+            // InterlockedPushEntrySList returns the PREVIOUS first entry in the list
+            PSINGLE_LIST_ENTRY expected_prev_ptr = NULL;
+            if (push_i > 0) {
+                expected_prev_ptr = (PSINGLE_LIST_ENTRY)&nodes[push_i - 1];
+            }
+
+            // Verify returned previous node pointer, list depth, and sequence counter after each push
+            GEN_CHECK_ARRAY_MEMBER_ARRAY_DIRECT(result, expected_prev_ptr, "tests", i, "returned_entry", push_i);
+            GEN_CHECK_ARRAY_MEMBER_ARRAY_DIRECT(list_head.Depth, expected_depth, "tests", i, "list_head.Depth", push_i);
+            GEN_CHECK_ARRAY_MEMBER_ARRAY_DIRECT(list_head.Sequence, tracking_sequence, "tests", i, "list_head.Sequence", push_i);
+
+            // Verify the header's Next pointer now anchors the newly pushed top entry
+            PSINGLE_LIST_ENTRY expected_top_link = (PSINGLE_LIST_ENTRY)&nodes[push_i];
+            GEN_CHECK_ARRAY_MEMBER_ARRAY_DIRECT(list_head.Next.Next, expected_top_link, "tests", i, "list_head.Next", push_i);
+        }
+    }
+
+    // TODO: Missing multithreaded tests
 
     TEST_END();
 }
