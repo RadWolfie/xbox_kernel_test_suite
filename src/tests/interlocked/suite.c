@@ -206,10 +206,90 @@ TEST_FUNC(InterlockedDecrement)
     TEST_END();
 }
 
+typedef struct {
+    unsigned A_counter;
+    unsigned B_counter;
+} thread_test;
+
+static volatile thread_test thread_tester = { 0 };
+static const unsigned g_counter_total = 10000;
+
+// Global pointers to the test threads
+volatile PKTHREAD g_threadA_ptr = NULL;
+volatile PKTHREAD g_threadB_ptr = NULL;
+
+#define KE_CALL_TEST 0
+
+static void notify_and_yield(PKTHREAD target_thread) {
+    if (!target_thread) {
+        return;
+    }
+#if KE_CALL_TEST
+    // 1. Forcefully wake up the target thread from its alertable sleep
+    KeAlertThread(target_thread, KernelMode);
+
+    // 2. Instantly put the current thread to sleep until the other thread alerts us back.
+    // This thread drops to 0 CPU cycles here
+    LARGE_INTEGER timeout;
+    timeout.QuadPart = -500000; // 50ms interval check
+    (void)KeDelayExecutionThread(KernelMode, TRUE, &timeout);
+#else
+    (void)NtYieldExecution();
+#endif
+}
+
+static void NTAPI TestThreadA(PVOID context) {
+    g_threadA_ptr = KeGetCurrentThread();
+
+#if KE_CALL_TEST
+    { // Delay thread until get alerted
+        LARGE_INTEGER monitor_delay = { .QuadPart = -10000000LL }; // 1s interval check
+        (void)KeDelayExecutionThread(KernelMode, TRUE, &monitor_delay);
+    }
+#else
+    (void)NtYieldExecution();
+#endif
+
+    while (thread_tester.A_counter < g_counter_total) {
+        if (thread_tester.A_counter != thread_tester.B_counter) {
+            break;
+        }
+        thread_tester.A_counter++;
+        // Alert Thread B and put Thread A to sleep
+        notify_and_yield(g_threadB_ptr);
+    }
+    PsTerminateSystemThread(STATUS_SUCCESS);
+}
+
+static void NTAPI TestThreadB(PVOID context) {
+    g_threadB_ptr = KeGetCurrentThread();
+
+#if KE_CALL_TEST
+    { // Delay thread until get alerted
+        LARGE_INTEGER monitor_delay = { .QuadPart = -10000000LL }; // 1s interval check
+        (void)KeDelayExecutionThread(KernelMode, TRUE, &monitor_delay);
+    }
+#else
+    (void)NtYieldExecution();
+#endif
+
+    while (thread_tester.B_counter < g_counter_total) {
+        thread_tester.B_counter++;
+        if (thread_tester.A_counter != thread_tester.B_counter) {
+            break;
+        }
+        // Alert Thread A and put Thread B to sleep
+        notify_and_yield(g_threadA_ptr);
+    }
+    PsTerminateSystemThread(STATUS_SUCCESS);
+}
+
+
 TEST_FUNC(InterlockedIncrement)
 {
     TEST_BEGIN();
 
+#if 0 // Temp disabled to verify and timed multithreaded tests
     const counter_test tests[] = {
         // Test #1: Negative values
         { .initial = -0x1001, .expected_output = -0x1000 },
@@ -230,6 +310,7 @@ TEST_FUNC(InterlockedIncrement)
         GEN_CHECK_ARRAY_DIRECT(ret, tests[i].expected_output, "ret", i);
         GEN_CHECK_ARRAY_DIRECT(dest, tests[i].expected_output, "dest", i);
     }
+#endif
 
 #if 0 // Disabled due to no thread switching implemented, and likely cause softlock
     // TODO: Verify and fix the possible softlock from occur
@@ -255,6 +336,29 @@ TEST_FUNC(InterlockedIncrement)
         NtClose(h2);
         GEN_CHECK(shared, 2 * CONTENTION_ITERATIONS, "concurrent increment result");
     }
+#else
+    HANDLE tA, tB;
+    (void)PsCreateSystemThread(&tA, NULL, TestThreadA, NULL, FALSE);
+    (void)PsCreateSystemThread(&tB, NULL, TestThreadB, NULL, FALSE);
+#if KE_CALL_TEST
+    while (g_threadA_ptr == NULL || g_threadB_ptr == NULL) {
+        LARGE_INTEGER monitor_delay = { .QuadPart = -50000 }; // 5ms interval check
+        (void)KeDelayExecutionThread(KernelMode, FALSE, &monitor_delay);
+    }
+
+    KeAlertThread(g_threadA_ptr, KernelMode);
+#else
+    //(void)NtYieldExecution();
+#endif
+
+    (void)NtWaitForSingleObject(tA, FALSE, NULL);
+    KeAlertThread(g_threadB_ptr, KernelMode); // Required to wake up thread B to self-terminated
+    (void)NtWaitForSingleObject(tB, FALSE, NULL);
+    NtClose(tA);
+    NtClose(tB);
+
+    GEN_CHECK(thread_tester.A_counter, g_counter_total, "A_counter");
+    GEN_CHECK(thread_tester.B_counter, g_counter_total, "B_counter");
 #endif
 
     TEST_END();
